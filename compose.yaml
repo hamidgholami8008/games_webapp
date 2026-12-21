@@ -1,15 +1,32 @@
 services:
   gamedeck:
     build: .
+    image: ${GAMEDECK_IMAGE:-gamedeck:local}
+    pull_policy: never
     ports:
       - "127.0.0.1:${GAMEDECK_PORT:-8000}:8000"
     environment:
+      GAMEDECK_ORIGIN: ${GAMEDECK_ORIGIN:-}
       IGDB_CLIENT_ID: ${IGDB_CLIENT_ID:-}
       IGDB_CLIENT_SECRET: ${IGDB_CLIENT_SECRET:-}
       RAWG_API_KEY: ${RAWG_API_KEY:-}
     volumes:
       - gamedeck-data:/srv/data
     restart: unless-stopped
+    mem_limit: 320m
+    cpus: 0.75
+    pids_limit: 80
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"
     stop_grace_period: 45s
 volumes:
   gamedeck-data:

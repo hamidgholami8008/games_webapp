@@ -1,0 +1,186 @@
+.sign-in,
+.session-state {
+  min-height: 100vh;
+  min-height: 100svh;
+}
+.session-state {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 18px;
+}
+.sign-in {
+  display: grid;
+  grid-template-columns: 52% minmax(0, 1fr);
+  background: #0f1014;
+}
+.sign-art {
+  position: relative;
+  isolation: isolate;
+}
+.sign-art .landscape {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+}
+.sign-art .brand {
+  position: absolute;
+  top: clamp(28px, 4vw, 70px);
+  left: clamp(28px, 4vw, 70px);
+  font-size: 29px;
+}
+.sign-art .brand img {
+  width: 39px;
+}
+.sign-body {
+  display: grid;
+  place-items: center;
+  padding: 52px clamp(36px, 6vw, 112px);
+}
+.sign-intro {
+  margin-bottom: 12px;
+}
+.sign-intro h1 {
+  font-size: clamp(36px, 3.3vw, 54px);
+  letter-spacing: -0.055em;
+}
+.sign-intro p {
+  margin-top: 12px;
+  font-size: 15px;
+  color: #a5a8b4;
+}
+.auth-form {
+  display: grid;
+  gap: 22px;
+  min-width: 0;
+  width: 100%;
+}
+.sign-body .auth-form {
+  max-width: 392px;
+}
+.auth-field {
+  display: grid;
+  min-width: 0;
+  gap: 9px;
+}
+.auth-field label,
+.change-password {
+  font-weight: 550;
+  font-size: 14px;
+}
+.auth-field > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 10px 0 16px;
+  min-width: 0;
+  color: var(--dim);
+  background: #191b21;
+  border: 1px solid #ffffff20;
+  border-radius: 11px;
+}
+.auth-field > div:focus-within {
+  border-color: var(--lime);
+  box-shadow: 0 0 0 3px #b3f53d14;
+}
+.auth-field svg {
+  width: 18px;
+  height: 18px;
+}
+.auth-field input {
+  color: var(--color-foreground);
+  background: transparent;
+  height: 48px;
+  flex: 1;
+  font-size: 16px;
+}
+.auth-form .action {
+  height: 48px;
+  border-radius: 11px;
+  margin-top: 6px;
+}
+.auth-form [role="alert"] {
+  color: #ffb1ad;
+  font-size: 14px;
+}
+.account-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: clamp(16px, 3vw, 28px);
+  gap: 20px;
+}
+.account-form p {
+  font-size: 13px;
+  color: #a5a8b4;
+}
+.account-form > p,
+.change-password,
+.account-form .action {
+  grid-column: 1/-1;
+}
+.account-form .action {
+  justify-self: start;
+}
+.change-password {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  width: fit-content;
+}
+.change-password input {
+  accent-color: var(--lime);
+  width: 16px;
+  height: 16px;
+}
+@media (min-width: 761px) and (max-width: 900px) {
+  .sign-body {
+    padding-inline: 32px;
+  }
+}
+@media (max-width: 760px) {
+  .sign-in {
+    grid-template-columns: 100%;
+    grid-template-rows: clamp(170px, 34svh, 356px) auto;
+  }
+  .sign-body {
+    align-items: start;
+    padding: 34px 26px 56px;
+  }
+  .sign-art .brand {
+    top: 24px;
+    left: 26px;
+    font-size: 23px;
+    text-shadow: 0 1px 5px #0009;
+  }
+  .sign-art .brand img {
+    width: 31px;
+  }
+  .sign-art:before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(165deg, #070f16ab, transparent 58%);
+  }
+  .sign-art .landscape {
+    mask-image: linear-gradient(black 80%, transparent);
+  }
+  .account-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .account-form .action {
+    justify-self: stretch;
+  }
+}
+@media (max-width: 434px) {
+  .settings .tabs {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (max-width: 364px) {
+  .utilities .icon-btn[aria-label="Refresh sources"] {
+    display: none;
+  }
+}

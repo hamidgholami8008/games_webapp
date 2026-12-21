@@ -2,6 +2,7 @@
 
 import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -10,34 +11,50 @@ from fastapi.testclient import TestClient
 from sqlalchemy import URL, create_engine, event
 from sqlalchemy.orm import sessionmaker
 
-from app import db, main, matching, sync
+from app import auth, db, main, matching, sync
 from app.models import Source
 
 WRITE = {"x-gamedeck": "1"}
+ORIGIN = "https://testserver"
+CREDENTIALS = {"username": "pilot", "password": "test-only access phrase"}
 
 
-@pytest.fixture
-def client(tmp_path, monkeypatch):
+@contextmanager
+def isolated_app(tmp_path, monkeypatch):
     path = tmp_path / "dashboard.db"
     engine = create_engine(URL.create("sqlite", database=str(path)))
     event.listen(engine, "connect", db.configure)
     factory = sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(db, "DATABASE", path)
     monkeypatch.setattr(db, "engine", engine)
-    for module in (db, main, sync):
+    for module in (db, main, sync, auth):
         monkeypatch.setattr(module, "Session", factory)
     for key in ("IGDB_CLIENT_ID", "IGDB_CLIENT_SECRET", "RAWG_API_KEY"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GAMEDECK_ORIGIN", ORIGIN)
+    monkeypatch.setenv("GAMEDECK_USERNAME", CREDENTIALS["username"])
+    monkeypatch.setenv("GAMEDECK_PASSWORD", CREDENTIALS["password"])
+    frontend = tmp_path / "dist"
+    frontend.mkdir()
+    (frontend / "index.html").write_text("<html>GameDeck</html>", encoding="utf-8")
+    (frontend / "icon.svg").write_text("<svg/>", encoding="utf-8")
+    monkeypatch.setattr(main, "dist", frontend)
 
     # Disable only the periodic trigger. A manual refresh still runs real worker threads.
     monkeypatch.setattr(sync.Scheduler, "start", lambda self: None)
     transport = httpx.MockTransport(lambda request: httpx.Response(503))
     monkeypatch.setattr(sync, "HTTP", lambda: httpx.Client(transport=transport))
     try:
-        with TestClient(main.app) as test_client:
-            yield test_client
+        yield main.app
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    with isolated_app(tmp_path, monkeypatch) as app, TestClient(app, base_url=ORIGIN) as browser:
+        assert browser.post("/api/auth/login", headers=WRITE, json=CREDENTIALS).status_code == 200
+        yield browser
 
 
 def game(external_id, title, days=0, **extra):

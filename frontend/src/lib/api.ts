@@ -92,6 +92,15 @@ export type Assignment = {
   manual: boolean;
 };
 
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    detail: string,
+  ) {
+    super(detail);
+  }
+}
+
 export async function api<T>(
   path: string,
   method = "GET",
@@ -101,15 +110,24 @@ export async function api<T>(
   const response = await fetch("/api/" + path, {
     method,
     signal,
+    credentials: "same-origin",
+    cache: "no-store",
     headers: { "X-GameDeck": "1", "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      !["auth/login", "auth/session"].includes(path)
+    ) {
+      window.dispatchEvent(new Event("gamedeck:expired"));
+    }
     const failure = await response.json().catch(() => ({}));
-    throw new Error(
+    throw new ApiError(
+      response.status,
       typeof failure.detail === "string"
         ? failure.detail
-        : "Couldn’t load the local library. Please try again.",
+        : "Request failed. Please try again.",
     );
   }
   return response.json();

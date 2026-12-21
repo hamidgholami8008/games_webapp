@@ -10,3 +10,12 @@ Jobs snapshot inputs, perform HTTP requests outside database transactions, and c
 Game.data is a materialized view over provider records. Source identity, IGDB parent relationships, compatible aliases and manual pins govern matches. Corrections can move records and rebuild both games. Listing variants belong to a publisher post and can stay unassigned. The session-local matching index lasts for one transaction. Game title and alias changes update game_search through SQLite triggers. FTS5 shadow tables are excluded from Alembic autogeneration.
 
 News stores each URL and its cluster representative independently. Queries rank clusters locally and retain source attribution. The UI distinguishes IGDB user and critic ratings from Metacritic in cards and details.
+
+## Sign-in and deployment
+status: verified
+checked: 2026-12-21 working-tree
+sources: app/main.py (guard, authorize), app/auth.py (initialize, validate_session, edit), migrations/versions/0002_account.py, frontend/src/auth.tsx (SessionGate), tests/test_auth.py, compose.yaml, deploy/update.sh
+
+Middleware requires a valid server-side session before private route handlers or request validation. The login page, assets, sign-in POST and health check remain public. The sole account is provisioned offline. Changing credentials revokes all old sessions. The browser only receives an opaque cookie and the username. An HTTPS origin activates the Secure cookie and controls write-origin checks. The Nginx site must overwrite the forwarded IP.
+
+The VPS updater separates a clean main checkout from the live Compose configuration, secrets and named SQLite volume. It pins images by commit and keeps the previous database snapshot for rollback. Health checks use /healthz because /api/status is private.

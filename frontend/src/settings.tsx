@@ -33,6 +33,7 @@ import {
   type Source,
 } from "./lib/api";
 import { Empty, Heading } from "./cards";
+import { AccountSettings } from "./auth";
 
 function SourceRow({ source: s }: { source: Source }) {
   const { updated, refresh, notify } = useContext(Dashboard);
@@ -356,7 +357,7 @@ export function Settings() {
         Settings
       </Heading>
       <div className="tabs">
-        {["Sources", "Preferences", "Corrections"].map((t) => (
+        {["Sources", "Preferences", "Corrections", "Account"].map((t) => (
           <button key={t} aria-pressed={tab === t} onClick={() => select(t)}>
             {t}
           </button>
@@ -406,6 +407,8 @@ export function Settings() {
             </label>
           </div>
         </section>
+      ) : tab === "Account" ? (
+        <AccountSettings />
       ) : (
         <Corrections />
       )}

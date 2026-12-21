@@ -587,9 +587,18 @@ def players(http, state, games):
     )
     for game in _rotate(candidates, state, "players", 18):
         uid = str(game["steam_id"])
-        payload = http.get(
-            f"{_STEAM}/ISteamUserStats/GetNumberOfCurrentPlayers/v1/", params={"appid": uid}
-        ).json()["response"]
+        try:
+            response = http.get(
+                f"{_STEAM}/ISteamUserStats/GetNumberOfCurrentPlayers/v1/", params={"appid": uid}
+            )
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            # Some listed apps have no stats endpoint. Don't pin the rotation
+            # to this batch or erase the last known count for that app.
+            if exc.response.status_code == 404:
+                continue
+            raise
+        payload = response.json()["response"]
         count = payload.get("player_count")
         if payload.get("result") == 1 and isinstance(count, int) and count >= 0:
             yield {**_steam_base(uid, game["title"]), "players": count}

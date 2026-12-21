@@ -13,6 +13,7 @@ load_dotenv(ROOT / ".env", encoding="utf-8-sig")
 DATABASE = Path(os.getenv("GAMEDECK_DB", ROOT / "data/gamedeck.db")).resolve()
 engine = create_engine(
     URL.create("sqlite", database=str(DATABASE)),
+    hide_parameters=True,
     connect_args={"check_same_thread": False, "timeout": 15},
 )
 Session = sessionmaker(engine, expire_on_commit=False)

@@ -199,6 +199,18 @@ def test_players_separate_failed_calls_from_zero_concurrency():
     assert [(r["steam_id"], r["players"]) for r in rows] == [("7", 0)]
 
 
+def test_missing_player_stats_does_not_block_the_batch():
+    def handle(request):
+        if request.url.params["appid"] == "7":
+            return httpx.Response(404)
+        return response({"response": {"result": 1, "player_count": 104}})
+
+    games = [{"steam_id": "7", "title": "Game"}, {"steam_id": "8", "title": "Other"}]
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http:
+        rows = list(catalog.players(http, {}, games))
+    assert [(r["steam_id"], r["players"]) for r in rows] == [("8", 104)]
+
+
 def test_optional_rawg_matches_year_and_rejects_ambiguous_names(monkeypatch):
     hits = [
         {"id": 1, "name": "Game", "released": "2000-01-01"},

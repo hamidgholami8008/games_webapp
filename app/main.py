@@ -1,14 +1,18 @@
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
+from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DBSession
+from starlette.concurrency import run_in_threadpool
 
-from . import matching, queries, sync
+from . import auth, matching, queries, sync
 from .db import ROOT, Session, migrate, writer
 from .models import Correction, Game, Preferences, Record, Source
 
@@ -16,6 +20,7 @@ from .models import Correction, Game, Preferences, Record, Source
 @asynccontextmanager
 async def lifespan(app):
     migrate()
+    app.state.origin = auth.initialize()
     sync.initialize()
     jobs = sync.Scheduler()
     app.state.jobs = jobs
@@ -26,19 +31,56 @@ async def lifespan(app):
         jobs.stop()
 
 
-app = FastAPI(title="GameDeck", lifespan=lifespan)
+app = FastAPI(title="GameDeck", lifespan=lifespan, openapi_url=None, docs_url=None, redoc_url=None)
+app.include_router(auth.router)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # FastAPI validation errors can otherwise echo the submitted password.
+    if request.url.path.startswith("/api/auth/"):
+        return JSONResponse({"detail": "Check username and password length."}, status_code=422)
+    return await request_validation_exception_handler(request, exc)
+
+
+@app.get("/healthz")
+def health():
+    with Session() as connection:
+        connection.execute(select(1))
+    return {"ok": True}
+
+
+async def authorize(request):
+    path = request.scope["path"]
+    method = request.method
+    expected = app.state.origin or f"{request.url.scheme}://{request.headers.get('host')}"
+    if method not in ("GET", "HEAD", "OPTIONS") and (
+        request.headers.get("origin", expected) != expected
+        or request.headers.get("x-gamedeck") != "1"
+    ):
+        return JSONResponse({"detail": "Same-origin requests only"}, status_code=403)
+    if (method == "POST" and path == "/api/auth/login") or (
+        method in ("GET", "HEAD")
+        and (path in ("/login", "/icon.svg", "/healthz") or path.startswith("/assets/"))
+    ):
+        return None
+    digest = await run_in_threadpool(auth.validate_session, request)
+    if digest:
+        request.state.session_digest = digest
+        return None
+    if path.startswith("/api/") or path == "/api" or method not in ("GET", "HEAD"):
+        return JSONResponse({"detail": "Sign in to continue."}, status_code=401)
+    target = path + ("?" + request.url.query if request.url.query else "")
+    return RedirectResponse("/login?" + urlencode({"next": target}), status_code=303)
 
 
 @app.middleware("http")
-async def local_writes(request: Request, call_next):
-    # No public write API. Cross-origin forms cannot send JSON or this custom header.
-    if request.method not in ("GET", "HEAD", "OPTIONS"):
-        origin = request.headers.get("origin")
-        if (
-            origin and origin != f"{request.url.scheme}://{request.headers.get('host')}"
-        ) or request.headers.get("x-gamedeck") != "1":
-            return JSONResponse({"detail": "Same-origin requests only"}, status_code=403)
-    response = await call_next(request)
+async def guard(request: Request, call_next):
+    response = await authorize(request)
+    if response is None:
+        response = await call_next(request)
+    if not request.scope["path"].startswith("/assets/"):
+        response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Content-Security-Policy"] = (

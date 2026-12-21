@@ -33,10 +33,12 @@ import { Empty, News, Shelf, Spotlight } from "./cards";
 import { Library, SearchBox } from "./library";
 import { Detail } from "./detail";
 import { Settings } from "./settings";
+import { SessionGate, Logout } from "./auth";
 import "@fontsource-variable/inter/index.css";
 import "@fontsource-variable/space-grotesk/index.css";
 import "./style.css";
 import "./pages.css";
+import "./auth.css";
 
 function Header() {
   const { status, refresh } = useContext(Dashboard);
@@ -124,6 +126,7 @@ function Header() {
           >
             <Gear />
           </NavLink>
+          <Logout compact />
         </div>
         {open && <SearchBox open close={() => setOpen(false)} />}
       </div>
@@ -304,6 +307,8 @@ function App() {
 }
 createRoot(document.getElementById("root")!).render(
   <BrowserRouter>
-    <App />
+    <SessionGate>
+      <App />
+    </SessionGate>
   </BrowserRouter>,
 );
