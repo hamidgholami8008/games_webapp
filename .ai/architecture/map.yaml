@@ -1,0 +1,5 @@
+domains:
+  dashboard:
+    keywords: [catalog, feeds, watchlist, matching, scheduler, FTS5]
+    paths: [app, migrations, frontend/src, compose.yaml]
+    doc: domains/dashboard.md

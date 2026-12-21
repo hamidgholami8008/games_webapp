@@ -1,0 +1,10 @@
+fastapi>=0.116,<1
+uvicorn>=0.35,<1
+sqlalchemy>=2.0.40,<2.1
+alembic>=1.16,<2
+python-dotenv>=1.1,<2
+httpx>=0.28,<0.29
+beautifulsoup4>=4.13,<5
+feedparser>=6.0.11,<7
+protego>=0.3,<1
+jdatetime>=5.2,<6
