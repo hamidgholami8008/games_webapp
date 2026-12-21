@@ -55,8 +55,11 @@ remove_release() {
     docker image rm "$stale" >/dev/null || echo "Retained an in-use image."
 }
 trap 'remove_release "$next"' EXIT
-docker buildx build --load --provenance=false --resource memory=640m --resource cpu-quota=65000 \
-    --label "org.opencontainers.image.revision=$revision" --tag "$next" "$repo"
+# Send only tracked files with Git modes. A private checkout can have mode
+# 0600 files that the unprivileged user in the final image cannot read.
+git -C "$repo" archive "$revision" | docker buildx build --load --provenance=false \
+    --resource memory=640m --resource cpu-quota=65000 \
+    --label "org.opencontainers.image.revision=$revision" --tag "$next" -
 GAMEDECK_IMAGE="$next" docker compose --env-file .env -p gamedeck -f "$repo/compose.yaml" config --quiet
 docker run --rm --pull never --network none --read-only --tmpfs /tmp:size=16m --memory 160m --cpus .5 \
     -e GAMEDECK_DB=/tmp/check.db "$next" python -c \
