@@ -33,6 +33,7 @@ def isolated_app(tmp_path, monkeypatch):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("GAMEDECK_ORIGIN", ORIGIN)
     monkeypatch.delenv("GAMEDECK_ALT_ORIGIN", raising=False)
+    monkeypatch.delenv("GAMEDECK_PAGES_ORIGIN", raising=False)
     monkeypatch.setenv("GAMEDECK_USERNAME", CREDENTIALS["username"])
     monkeypatch.setenv("GAMEDECK_PASSWORD", CREDENTIALS["password"])
     frontend = tmp_path / "dist"

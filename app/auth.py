@@ -71,6 +71,15 @@ def _origin(name: str) -> str:
     return origin
 
 
+def pages_origins():
+    """Return one exact Pages origin and its designated HTTPS API origin."""
+    frontend = _origin("GAMEDECK_PAGES_ORIGIN")
+    backend = _origin("GAMEDECK_ORIGIN")
+    if frontend and (not backend or frontend in (backend, _origin("GAMEDECK_ALT_ORIGIN"))):
+        raise RuntimeError("GAMEDECK_PAGES_ORIGIN requires a distinct HTTPS backend")
+    return frontend, backend
+
+
 def initialize():
     primary = _origin("GAMEDECK_ORIGIN")
     alternate = _origin("GAMEDECK_ALT_ORIGIN")
@@ -88,6 +97,8 @@ def initialize():
 
 
 def _cookie(request):
+    if getattr(request.state, "pages", False):
+        return "__Host-gamedeck-pages"
     return "__Host-gamedeck" if request.app.state.origins else "gamedeck_local"
 
 
@@ -107,6 +118,22 @@ def validate_session(request: Request):
     return None
 
 
+def _session_cookie(request, response, token: str):
+    pages = request.state.pages
+    response.set_cookie(
+        _cookie(request),
+        token,
+        max_age=LIFETIME if token else 0,
+        httponly=True,
+        secure=bool(request.app.state.origins),
+        samesite="none" if pages else "lax",
+        path="/",
+    )
+    if pages:
+        # Starlette's partitioned= option requires Python 3.14. The VPS runs 3.12.
+        response.headers["set-cookie"] += "; Partitioned"
+
+
 def _issue(db, request, response):
     now = int(time.time())
     token = secrets.token_urlsafe(32)
@@ -115,15 +142,7 @@ def _issue(db, request, response):
     oldest = select(LoginSession.digest).order_by(LoginSession.expires_at.desc()).offset(11)
     db.execute(delete(LoginSession).where(LoginSession.digest.in_(oldest)))
     db.add(LoginSession(digest=_digest(token), expires_at=now + LIFETIME))
-    response.set_cookie(
-        _cookie(request),
-        token,
-        max_age=LIFETIME,
-        httponly=True,
-        secure=bool(request.app.state.origins),
-        samesite="lax",
-        path="/",
-    )
+    _session_cookie(request, response, token)
 
 
 @contextmanager
@@ -223,9 +242,7 @@ def edit(request: Request, response: Response, body: AccountEdit):
 def logout(request: Request, response: Response):
     with writer, Session.begin() as db:
         db.execute(delete(LoginSession).where(LoginSession.digest == request.state.session_digest))
-    response.delete_cookie(
-        _cookie(request), secure=bool(request.app.state.origins), httponly=True, samesite="lax"
-    )
+    _session_cookie(request, response, "")
     return {"ok": True}
 
 

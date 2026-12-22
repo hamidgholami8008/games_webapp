@@ -101,18 +101,31 @@ export class ApiError extends Error {
   }
 }
 
+export const apiOrigin: string =
+  import.meta.env.MODE === "pages" ? import.meta.env.VITE_API_ORIGIN : "";
+
 export async function api<T>(
   path: string,
   method = "GET",
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetch("/api/" + path, {
+  const response = await fetch(apiOrigin + "/api/" + path, {
     method,
-    signal,
-    credentials: "same-origin",
+    signal: apiOrigin
+      ? AbortSignal.any([
+          ...(signal ? [signal] : []),
+          AbortSignal.timeout(20000),
+        ])
+      : signal,
+    credentials: apiOrigin ? "include" : "same-origin",
+    redirect: "error",
+    referrerPolicy: "no-referrer",
     cache: "no-store",
-    headers: { "X-GameDeck": "1", "Content-Type": "application/json" },
+    headers:
+      method === "GET"
+        ? {}
+        : { "X-GameDeck": "1", "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!response.ok) {

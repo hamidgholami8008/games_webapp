@@ -13,9 +13,18 @@ News stores each URL and its cluster representative independently. Queries rank 
 
 ## Sign-in and deployment
 status: verified
-checked: 2026-12-21 working-tree
-sources: app/main.py (guard, authorize), app/auth.py (initialize, validate_session, edit), migrations/versions/0002_account.py, frontend/src/auth.tsx (SessionGate), tests/test_auth.py, compose.yaml, deploy/update.sh
+checked: 2026-12-22 working-tree
+sources: app/main.py (guard, authorize), app/auth.py (pages_origins, validate_session, edit), frontend/src/auth.tsx (SessionGate), frontend/src/lib/api.ts (api), tests/test_pages.py, compose.yaml, deploy/update.sh, .github/workflows/pages.yml
 
 Middleware requires a valid server-side session before private route handlers or request validation. The login page, assets, sign-in POST and health check remain public. The sole account is provisioned offline. Changing credentials revokes all old sessions. The browser only receives an opaque cookie and the username. An HTTPS origin activates the Secure cookie and controls write-origin checks. The Nginx site must overwrite the forwarded IP.
 
 The VPS updater separates a clean main checkout from the live Compose configuration, secrets and named SQLite volume. It pins images by commit and keeps the previous database snapshot for rollback. Health checks use /healthz because /api/status is private.
+
+The Pages build uses a project subpath, hash routes and an explicit HTTPS API origin. The VPS build keeps history routing and same-site cookies. Cross-site requests use a separate partitioned HttpOnly cookie. The Pages origin is allowed only on the primary API host. The site and API deploy independently.
+
+## Manual listing discovery
+status: verified
+checked: 2026-12-22 working-tree
+sources: app/sync.py (Scheduler.download_links, _download), app/feeds.py (find_downloads), frontend/src/detail.tsx (Availability), tests/test_downloads.py
+
+POST starts a bounded search. GET reads per-source progress. Workers share the scheduler pool and source locks, with transient cooldowns. Only verified listings persist via the ordinary matching path. Manual searches leave the scheduled cursor untouched.

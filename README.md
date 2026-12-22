@@ -1,6 +1,6 @@
 # GameDeck
 
-A personal PC-first gaming dashboard. One FastAPI process serves a built React application and runs bounded background jobs. SQLite holds the canonical catalog, source records, news clusters, watchlist, corrections, and sync state.
+A personal PC-first gaming dashboard. [Open GameDeck](https://hamidgholami8008.github.io/games_webapp/) on GitHub Pages. One FastAPI process on the VPS handles authentication, API requests, scheduled jobs and a fallback copy of the interface. SQLite holds the canonical catalog, source records, news clusters, watchlist, corrections, and sync state.
 
 ## Run with Docker Compose
 
@@ -19,6 +19,7 @@ The host binding is loopback. Remote use requires an HTTPS reverse proxy that ov
 | `GAMEDECK_PORT` | Optional host port for Compose, default 8000. |
 | `GAMEDECK_ORIGIN` | Exact public HTTPS origin without a path. Enables Secure, host-only cookies. Leave empty for loopback HTTP. |
 | `GAMEDECK_ALT_ORIGIN` | Optional second HTTPS origin for the same account. Requires the primary origin. Each hostname has a separate sign-in cookie. |
+| `GAMEDECK_PAGES_ORIGIN` | Optional exact frontend origin, such as `https://hamidgholami8008.github.io`. Do not include the repository path. Requires a separate primary HTTPS origin. |
 | `GAMEDECK_IMAGE` | Docker image tag. The VPS updater manages this in the deployment directory. |
 | `GAMEDECK_DB` | Native Python runs can override the default `data/gamedeck.db` path. |
 
@@ -29,6 +30,14 @@ Steam, RSS, and public listing discovery can run without keys. Provider credenti
 The only account is created from the command line. The service refuses to start without an account. There is no registration flow. Use **Settings → Account** with your current password to change your username or set a 12–256 character password. Saving issues a fresh session and invalidates all prior sessions. Log out from the header or Account tab. Sessions expire after 30 days and survive restarts. Passwords are hashed with Argon2id. SQLite stores only digests of the random session tokens.
 
 If locked out, stop the service with `docker compose stop gamedeck`, then run `docker compose run --rm --no-deps gamedeck python -m app.auth --username admin --reset` and `docker compose up -d --no-build`. This replaces the account credentials and revokes existing sessions. Use the directory containing the active Compose file and its private environment file.
+
+## Publish the frontend
+
+Select **Settings → Pages → GitHub Actions**. The [Pages workflow](.github/workflows/pages.yml) publishes only `frontend/dist` after frontend changes on main. To rebuild on demand, use **Actions → Publish GameDeck → Run workflow**. For a different project path, change the Pages base in `frontend/vite.config.ts`. Static links use hash routing so reloading a game page works without server redirects.
+
+The public API location defaults to `https://game-deck.duckdns.org`. To move it, set the Actions repository variable `GAMEDECK_API_ORIGIN` to the new HTTPS origin, match it with `GAMEDECK_ORIGIN` on the VPS, then redeploy both. Never put secrets into this variable. For a local Pages build, set `VITE_API_ORIGIN` to that same public origin and run `npm --prefix frontend run build:pages`.
+
+The static site contains no private data. The browser contacts the API directly and needs network access to both sites. Only the configured Pages origin can read authenticated responses across origins. CORS trusts the full origin, so keep other projects published under that same GitHub Pages host trusted. The Pages session uses a separate Secure, HttpOnly, partitioned cookie. Browsers that block it can still sign in on the [VPS frontend](https://game-deck.duckdns.org/).
 
 ## Update the deployed VPS
 
@@ -42,7 +51,7 @@ The executable links to [deploy/update.sh](deploy/update.sh) in the private `~/g
 
 During the short switch it stops only GameDeck, makes an integrity-checked SQLite snapshot at `/srv/data/pre-update.db` in the named volume, upgrades the application and checks HTTPS, login redirects and anonymous API denial. A failed switch triggers restoration of the previous image, Compose file and database. Keep independent backups because this snapshot shares the production volume. Check status with `cd ~/gamedeck && docker compose ps`. Use a persistent terminal session for long builds.
 
-The primary address is [game-deck.duckdns.org](https://game-deck.duckdns.org). The original address, [gamedeck.duckdns.org](https://gamedeck.duckdns.org), remains available with the same account and database. Each Nginx site forwards its own fixed Host to loopback port 4182. Certbot uses webroot validation and the existing systemd timer and Nginx reload hook. [deploy/setup-https.sh](deploy/setup-https.sh) sets up one of these hostnames once and refuses to overwrite an existing site. Normal updates do not need sudo, certificate changes or Nginx reloads.
+Each Nginx site forwards its own fixed Host to loopback port 4182. Certbot uses webroot validation and the existing systemd timer and Nginx reload hook. [deploy/setup-https.sh](deploy/setup-https.sh) sets up one of these hostnames once and refuses to overwrite an existing site. Normal updates do not need sudo, certificate changes or Nginx reloads.
 
 The updater checks each configured site through local Nginx, including the TLS certificate and the login guard. To test the network path from another device, open [the health endpoint](https://game-deck.duckdns.org/healthz) there. A working connection returns `{"ok":true}` without signing in.
 
@@ -60,7 +69,9 @@ The updater checks each configured site through local Nginx, including the TLS c
 
 IGDB supplies game identity, company information, genres, releases, covers, trailers and relationships. Steam Store enrichment uses public store responses, charts, and [current player counts](https://partner.steamgames.com/doc/webapi/ISteamUserStats#GetNumberOfCurrentPlayers). Some Steam store endpoints are undocumented and can change. IGDB and Steam recheck bounded discovery windows and rotate older identifiers. Each pass only enriches a subset of the archive. Steam and listing discoveries can gain IGDB matches on the next catalog pass.
 
-RSS adapters use cache validators and content signatures. Listing adapters independently check publisher rules and one public index per run. Par30Games also inspects up to three permitted new or changed listing pages. Only text metadata and original listing links are kept. The application does not retrieve game archives, installers, or download parts. Access challenges are reported in Settings. Listings are limited to what publishers expose. A publisher can block access or change their markup.
+RSS adapters use cache validators and content signatures. Listing adapters independently check publisher rules. VGDL and Downloadha use permitted publisher sitemaps and verify article pages against game titles and aliases. Par30Games also inspects up to three permitted new or changed listing pages. Only text metadata and original listing links are kept. The application does not retrieve game archives, installers, or download parts. Access challenges are reported in Settings.
+
+Select **Find Download Links** on a game to check VGDL and Downloadha. Each enabled source reports separately. The search covers a bounded portion of the publishers’ indexes, so an empty result does not rule out an older listing. A search can run for one game at a time with a five-second pause between games and a two-minute cooldown per game. Saved links remain available if a site fails. Scheduled scans continue independently.
 
 Stored metadata stays accessible when providers fail. Artwork loads directly from remote image hosts and trailers use privacy-enhanced YouTube embeds. Networks that block those hosts may show a fallback or unavailable video. Game matching and headline grouping are heuristic. Ambiguous source matches can require a manual correction.
 

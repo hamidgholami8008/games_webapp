@@ -5,6 +5,9 @@
 }
 .session-state {
   display: grid;
+  padding: 24px;
+  text-align: center;
+  overflow-wrap: anywhere;
   place-content: center;
   justify-items: center;
   gap: 18px;

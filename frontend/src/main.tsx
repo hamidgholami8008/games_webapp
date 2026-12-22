@@ -2,6 +2,7 @@ import { useContext, useEffect, useState, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   BrowserRouter,
+  HashRouter,
   Link,
   NavLink,
   Route,
@@ -66,7 +67,7 @@ function Header() {
     <header>
       <div className="shell top">
         <Link to="/" className="brand">
-          <img src="/icon.svg" width="36" alt="" />
+          <img src={import.meta.env.BASE_URL + "icon.svg"} width="36" alt="" />
           GameDeck
         </Link>
         <nav>
@@ -305,10 +306,12 @@ function App() {
     </Dashboard.Provider>
   );
 }
+// Static project sites have no server-side fallback for deep links.
+const Router = import.meta.env.MODE === "pages" ? HashRouter : BrowserRouter;
 createRoot(document.getElementById("root")!).render(
-  <BrowserRouter>
+  <Router>
     <SessionGate>
       <App />
     </SessionGate>
-  </BrowserRouter>,
+  </Router>,
 );

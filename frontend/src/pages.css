@@ -142,6 +142,10 @@ dt {
 }
 .listing {
   flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.availability .heading {
+  flex-wrap: wrap;
 }
 .tabs {
   gap: 7px;

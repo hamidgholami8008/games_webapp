@@ -1,4 +1,4 @@
-import { useContext, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   ChevronLeft,
@@ -147,6 +147,31 @@ export function GameCard({ game: g, metric }: { game: Game; metric?: string }) {
 }
 export function Spotlight({ items }: { items: Game[] }) {
   const [index, select] = useState(0);
+  const [pointer, setPointer] = useState(false);
+  const [keyboard, setKeyboard] = useState(false);
+  useEffect(() => {
+    if (items.length < 2 || pointer || keyboard) return;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let timer: number;
+    function schedule() {
+      clearTimeout(timer);
+      if (!document.hidden && !motion.matches) {
+        timer = window.setTimeout(
+          () => select((index + 1) % items.length),
+          6000,
+        );
+      }
+    }
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    motion.addEventListener("change", schedule);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+      motion.removeEventListener("change", schedule);
+    };
+  }, [index, items.length, pointer, keyboard]);
+
   const i = index % items.length;
   const g = items[i];
   if (!g) return null;
@@ -155,9 +180,26 @@ export function Spotlight({ items }: { items: Game[] }) {
     .map((p) => p.replace("Role-playing (RPG)", "RPG"))
     .slice(0, 2);
   return (
-    <section className="hero" aria-label="Release spotlight">
-      <div className="hero-image" key={g.background}>
-        <Art url={g.background} priority />
+    <section
+      className="hero"
+      aria-label="Release spotlight"
+      aria-roledescription="carousel"
+      onPointerEnter={() => setPointer(true)}
+      onPointerLeave={() => setPointer(false)}
+      onPointerCancel={() => setPointer(false)}
+      onFocus={(event) => setKeyboard(event.target.matches(":focus-visible"))}
+      onKeyDown={() => setKeyboard(true)}
+      onBlur={() => setKeyboard(false)}
+    >
+      <div className="hero-image" aria-hidden="true">
+        {items.map((item, n) => (
+          <div
+            key={item.id}
+            className={`absolute inset-0 transition-opacity duration-500 ${n === i ? "opacity-100" : "opacity-0"}`}
+          >
+            <Art url={item.background} priority={n === i} />
+          </div>
+        ))}
       </div>
       <div className="hero-copy">
         <div className="eyebrow">
@@ -199,6 +241,7 @@ export function Spotlight({ items }: { items: Game[] }) {
               <button
                 key={it.id}
                 aria-label={"Feature " + it.title}
+                aria-current={n === i}
                 className={n === i ? "current" : ""}
                 onClick={() => select(n)}
               />

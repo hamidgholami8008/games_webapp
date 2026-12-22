@@ -5,7 +5,7 @@ from urllib.parse import urlencode
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -20,6 +20,7 @@ from .models import Correction, Game, Preferences, Record, Source
 @asynccontextmanager
 async def lifespan(app):
     migrate()
+    app.state.pages_origin, app.state.api_origin = auth.pages_origins()
     app.state.origins = auth.initialize()
     sync.initialize()
     jobs = sync.Scheduler()
@@ -53,6 +54,15 @@ def health():
 async def authorize(request):
     path = request.scope["path"]
     method = request.method
+    if request.state.pages and method == "OPTIONS":
+        return Response(
+            status_code=204,
+            headers={
+                "Access-Control-Allow-Methods": "GET, POST, PUT",
+                "Access-Control-Allow-Headers": "Content-Type, X-GameDeck",
+                "Access-Control-Max-Age": "600",
+            },
+        )
     if method not in ("GET", "HEAD", "OPTIONS"):
         # Each HTTPS virtual host forwards its own fixed Host, including any nonstandard port.
         origins = app.state.origins
@@ -60,7 +70,7 @@ async def authorize(request):
         expected = f"{scheme}://{request.headers.get('host')}"
         if (
             (origins and expected not in origins)
-            or request.headers.get("origin", expected) != expected
+            or (not request.state.pages and request.headers.get("origin", expected) != expected)
             or request.headers.get("x-gamedeck") != "1"
         ):
             return JSONResponse({"detail": "Same-origin requests only"}, status_code=403)
@@ -81,9 +91,22 @@ async def authorize(request):
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
+    # Keep CORS limited to the API on the primary VPS host. The server-rendered
+    # entry point and the alternate hostname keep their own same-site sessions.
+    pages = app.state.pages_origin
+    request.state.pages = bool(
+        pages
+        and request.scope["path"].startswith("/api/")
+        and request.headers.get("origin") == pages
+        and f"https://{request.headers.get('host')}" == app.state.api_origin
+    )
     response = await authorize(request)
     if response is None:
         response = await call_next(request)
+    if request.state.pages:
+        response.headers["Access-Control-Allow-Origin"] = pages
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers.add_vary_header("Origin")
     if not request.scope["path"].startswith("/assets/"):
         response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -137,6 +160,14 @@ def find(db, model, key):
 @app.get("/api/games/{gid}")
 def game(gid: int, db: DB):
     return queries.detail(db, find(db, Game, gid))
+
+
+@app.api_route("/api/games/{gid}/download-links", methods=["POST", "GET"])
+def download_links(gid: int, request: Request):
+    result = request.app.state.jobs.download_links(gid, start=request.method == "POST")
+    if result is None:
+        raise HTTPException(404, "Game not found")
+    return result
 
 
 class Bookmark(BaseModel):

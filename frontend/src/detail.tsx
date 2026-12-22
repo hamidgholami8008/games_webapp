@@ -1,20 +1,33 @@
-import { useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowUpRight,
   CalendarDays,
+  CircleCheck,
+  CircleAlert,
   Clapperboard,
   Gamepad2,
   Images,
   Layers3,
+  Link2,
+  LoaderCircle,
   Monitor,
   PackageOpen,
   ShoppingBag,
   UsersRound,
 } from "lucide-react";
-import { date, href, useData, type Details } from "./lib/api";
+import {
+  api,
+  Dashboard,
+  date,
+  href,
+  message,
+  useData,
+  type Details,
+} from "./lib/api";
 import { Art, Empty, Heading, News, Watch } from "./cards";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 
 function External({ to, children }: { to: string; children: ReactNode }) {
@@ -85,44 +98,188 @@ function Gallery({ game: g }: { game: Details }) {
   );
 }
 
-function Availability({ game: g }: { game: Details }) {
+type LinkSource = {
+  slug: string;
+  name: string;
+  state: "idle" | "loading" | "success" | "empty" | "error" | "disabled";
+  count: number;
+  error: string | null;
+};
+type LinkSearch = {
+  running: boolean;
+  retry_after: number;
+  sources: LinkSource[];
+};
+
+function LinkResult({ source }: { source: LinkSource }) {
+  const { name, state, count, error } = source;
+  const Icon =
+    state === "loading"
+      ? LoaderCircle
+      : state === "success"
+        ? CircleCheck
+        : state === "error"
+          ? CircleAlert
+          : Link2;
+  const text = {
+    idle: "",
+    loading: "Searching…",
+    success: count === 1 ? "1 listing found" : count + " listings found",
+    empty: "No matches found",
+    error: error || "Could not reach this source",
+    disabled: "Disabled in Settings",
+  };
   return (
-    <section>
-      <Heading icon={<PackageOpen />}>Source listings</Heading>
-      {Object.keys(g.listings).length === 0 ? (
+    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <Icon
+        size={16}
+        className={
+          state === "loading"
+            ? "animate-spin"
+            : state === "success"
+              ? "text-primary"
+              : state === "error"
+                ? "text-amber-400"
+                : ""
+        }
+      />
+      <span>
+        <b className="text-foreground">{name}</b> · {text[state]}
+      </span>
+    </div>
+  );
+}
+
+function Availability({ game: g }: { game: Details }) {
+  const { updated } = useContext(Dashboard);
+  const [attempt, search] = useState(0);
+  const [job, setJob] = useState<LinkSearch>();
+  const [failure, setFailure] = useState("");
+  const [wait, setWait] = useState(0);
+  const path = `games/${g.id}/download-links`;
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number;
+    let last: LinkSearch | undefined;
+    function countdown(until: number) {
+      const seconds = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+      setWait(seconds);
+      if (seconds) timer = window.setTimeout(() => countdown(until), 1000);
+    }
+    async function check() {
+      try {
+        const method = attempt && !last ? "POST" : "GET";
+        const next = await api<LinkSearch>(
+          path,
+          method,
+          undefined,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        setJob(next);
+        // Publish each source's results without waiting for the other crawler.
+        if (
+          (last || attempt) &&
+          next.sources.some(
+            (s) =>
+              ["success", "empty", "error"].includes(s.state) &&
+              last?.sources.find((prev) => prev.slug === s.slug)?.state !==
+                s.state,
+          )
+        )
+          updated();
+        last = next;
+        if (next.running) timer = window.setTimeout(check, 1200);
+        else countdown(Date.now() + next.retry_after * 1000);
+      } catch (e) {
+        if (!controller.signal.aborted) setFailure(message(e));
+      }
+    }
+    check();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [path, attempt]);
+  const pending = !failure && (!job || job.running);
+  const searching = pending && (attempt > 0 || job?.running);
+  const results = job?.sources.filter((s) => s.state !== "idle") ?? [];
+  const disabled = job?.sources.every((s) => s.state === "disabled");
+  return (
+    <section className="availability">
+      <Heading
+        icon={<PackageOpen />}
+        right={
+          <Button
+            variant="secondary"
+            className="rounded-lg text-primary"
+            title="Search VGDL and Downloadha"
+            aria-label="Find Download Links"
+            disabled={pending || wait > 0 || disabled}
+            onClick={() => {
+              setJob(undefined);
+              setFailure("");
+              search((n) => n + 1);
+            }}
+          >
+            {searching ? <LoaderCircle className="animate-spin" /> : <Link2 />}
+            {searching ? "Finding links…" : "Find Download Links"}
+            {wait > 0 && !disabled && <span>({wait}s)</span>}
+          </Button>
+        }
+      >
+        Source listings
+      </Heading>
+      <div role="status">
+        {failure ? (
+          <p className="mb-3 text-amber-400">
+            Could not check links. {failure}
+          </p>
+        ) : results.length > 0 ? (
+          <div className="mb-4 grid gap-2">
+            {results.map((s) => (
+              <LinkResult key={s.slug} source={s} />
+            ))}
+          </div>
+        ) : searching ? (
+          <p className="mb-3 text-muted-foreground">
+            Searching VGDL and Downloadha…
+          </p>
+        ) : null}
+      </div>
+      {!Object.keys(g.listings).length && !searching && (
         <Empty>
           No matching listings yet.{" "}
           <Link className="text-primary" to="/settings">
             Check sources
           </Link>
         </Empty>
-      ) : (
-        Object.entries(g.listings).map(([name, variants]) => (
-          <div key={name} className="panel mb-3">
-            <h3>{name}</h3>
-            {variants.map((v, i) => (
-              <div className="listing" key={i}>
-                <div>
-                  <b dir="auto">
-                    {[v.release, v.edition].filter(Boolean).join(" · ") ||
-                      v.title}
-                  </b>
-                  <div className="minor">
-                    {[
-                      v.version && "Version " + v.version,
-                      v.size,
-                      v.published && date(v.published),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </div>
-                </div>
-                <External to={v.url}>Original listing</External>
-              </div>
-            ))}
-          </div>
-        ))
       )}
+      {Object.entries(g.listings).map(([name, variants]) => (
+        <div key={name} className="panel mb-3">
+          <h3>{name}</h3>
+          {variants.map((v, i) => (
+            <div className="listing" key={i}>
+              <div>
+                <b dir="auto">
+                  {[v.release, v.edition].filter(Boolean).join(" · ") ||
+                    v.title}
+                </b>
+                <div className="minor">
+                  {[
+                    v.version && "Version " + v.version,
+                    v.size,
+                    v.published && date(v.published),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              </div>
+              <External to={v.url}>Original listing</External>
+            </div>
+          ))}
+        </div>
+      ))}
     </section>
   );
 }
@@ -160,7 +317,7 @@ export function Detail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { data: g, error } = useData<Details>("games/" + id);
-  if (error)
+  if (error && !g)
     return (
       <Empty>
         {error}.{" "}
@@ -172,6 +329,11 @@ export function Detail() {
   if (!g) return <div className="loading" />;
   return (
     <article className="detail">
+      {error && (
+        <p role="status" className="mb-4 text-amber-400">
+          Could not refresh this game. Showing the last saved details.
+        </p>
+      )}
       <button
         className="text-link mb-5"
         onClick={() =>
@@ -261,7 +423,7 @@ export function Detail() {
               </div>
             </section>
           )}
-          <Availability game={g} />
+          <Availability key={g.id} game={g} />
         </div>
         <aside>
           {(g.reviews.length > 0 ||

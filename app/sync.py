@@ -1,11 +1,14 @@
 """One scheduler and a bounded pool of I/O workers per application process."""
 
 import logging
+import math
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from copy import deepcopy
+from dataclasses import dataclass
 
 import httpx
 from sqlalchemy import select
@@ -30,6 +33,18 @@ JOBS = {
     "players": ("Steam players", "Activity", 15),
     "rawg": ("RAWG", "Reviews", 720),
 }
+DOWNLOAD_SOURCES = ("vgdl", "downloadha")
+DOWNLOAD_COOLDOWN = 120
+
+
+@dataclass
+class _DownloadSearch:
+    sources: dict[str, dict]
+    retry_at: float = 0
+
+    @property
+    def running(self):
+        return any(row["state"] == "loading" for row in self.sources.values())
 
 
 def configured(slug):
@@ -77,12 +92,16 @@ class Scheduler:
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.revision = 0
         self.catalog_ready = threading.Event()
+        self.searches: dict[int, _DownloadSearch] = {}
+        self.after_sync = {}
+        self.next_search = 0.0
 
     def start(self):
         self.thread.start()
 
     def stop(self):
-        self.stop_event.set()
+        with self.lock:
+            self.stop_event.set()
         if self.thread.is_alive():
             self.thread.join()
         self.pool.shutdown(wait=True, cancel_futures=True)
@@ -116,6 +135,95 @@ class Scheduler:
                 self.pool.submit(self.run, slug)
         return queued
 
+    def download_links(self, gid, start=False):
+        """Return a short-lived progress snapshot. Only an authenticated POST starts work."""
+        with Session() as db:
+            game = db.execute(
+                select(Game.title, Game.data["aliases"].label("aliases")).where(Game.id == gid)
+            ).first()
+            if not game:
+                return None
+            enabled = set(
+                db.scalars(
+                    select(Source.slug).where(Source.slug.in_(DOWNLOAD_SOURCES), Source.enabled)
+                )
+            )
+        with self.lock:
+            now = time.monotonic()
+            # One game at a time, then a short global pause. Completed searches
+            # expire with their per-game cooldown. Only verified listings persist.
+            for key, previous in list(self.searches.items()):
+                if previous.retry_at and previous.retry_at <= now:
+                    del self.searches[key]
+            search = self.searches.get(gid)
+            if search is None:
+                search = _DownloadSearch(
+                    {
+                        slug: {
+                            "slug": slug,
+                            "name": feeds.LISTINGS[slug],
+                            "state": "idle" if slug in enabled else "disabled",
+                            "count": 0,
+                            "error": None,
+                        }
+                        for slug in DOWNLOAD_SOURCES
+                    }
+                )
+            delay = max(0, math.ceil(max(search.retry_at, self.next_search) - now))
+            if any(previous.running for previous in self.searches.values()):
+                delay = max(5, delay)
+            if start and enabled and not delay and not self.stop_event.is_set():
+                self.searches[gid] = search
+                target = {"id": gid, "title": game.title, "aliases": game.aliases or []}
+                for slug in enabled:
+                    search.sources[slug]["state"] = "loading"
+                    if slug in self.pending:
+                        # The automatic index scan already owns this host.
+                        self.after_sync[slug] = target
+                    else:
+                        self.pending.add(slug)
+                        self.pool.submit(self._download, slug, target)
+            return {
+                "running": search.running,
+                "retry_after": 0 if search.running else delay,
+                "sources": [row.copy() for row in search.sources.values()],
+            }
+
+    def _download(self, slug, game):
+        state, count, error = "disabled", 0, None
+        try:
+            with Session() as db:
+                source = db.get(Source, slug)
+                if self.stop_event.is_set() or not source.enabled:
+                    return
+                if hints := source.state.get("catalog_urls"):
+                    game = dict(game, catalog_urls=hints)
+            with closing(HTTP()) as http:
+                items = list(feeds.find_downloads(http, slug, game))
+            # No network waits while holding SQLite's writer. Never force a
+            # search hit onto the requested game or undo a manual correction.
+            found = set()
+            if items:
+                with writer, Session.begin() as db:
+                    for item in items:
+                        record = matching.ingest_listing(db, item)
+                        if record.game_id == game["id"]:
+                            found.add(record.external_id)
+            count = len(found)
+            state = "success" if count else "empty"
+        except Exception as exc:  # noqa: BLE001 - isolate source failures and sanitize details
+            state, error = "error", diagnostics(exc)
+        finally:
+            with self.lock:
+                search = self.searches[game["id"]]
+                search.sources[slug].update(state=state, count=count, error=error)
+                if not search.running:
+                    now = time.monotonic()
+                    search.retry_at = now + DOWNLOAD_COOLDOWN
+                    self.next_search = now + 5
+                self.pending.discard(slug)
+                self.revision += 1
+
     def run(self, slug):
         try:
             if self.stop_event.is_set():
@@ -136,7 +244,20 @@ class Scheduler:
                     stream = feeds.news(http, slug, state)
                 elif slug in feeds.LISTINGS:
                     ingest = matching.ingest_listing
-                    stream = feeds.listings(http, slug, state)
+                    titles = []
+                    if slug in DOWNLOAD_SOURCES:
+                        with Session() as db:
+                            titles = [
+                                {"title": name, "aliases": aliases or []}
+                                for name, aliases in db.execute(
+                                    select(Game.title, Game.data["aliases"])
+                                )
+                            ]
+                    stream = (
+                        feeds.listings(http, slug, state, games=titles)
+                        if titles
+                        else feeds.listings(http, slug, state)
+                    )
                 else:
                     ingest = matching.ingest_game
                     if slug == "steam" and "igdb" in self.pending:
@@ -219,7 +340,11 @@ class Scheduler:
             if slug == "igdb":
                 self.catalog_ready.set()
             with self.lock:
-                self.pending.discard(slug)
+                target = self.after_sync.pop(slug, None)
+                if target and not self.stop_event.is_set():
+                    self.pool.submit(self._download, slug, target)
+                else:
+                    self.pending.discard(slug)
                 self.revision += 1
 
     def status(self, db):

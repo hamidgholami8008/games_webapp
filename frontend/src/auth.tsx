@@ -19,7 +19,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { api, ApiError, Dashboard } from "./lib/api";
+import { api, apiOrigin, ApiError, Dashboard } from "./lib/api";
 import { Heading } from "./cards";
 import { Landscape } from "./landscape";
 
@@ -100,7 +100,12 @@ export function SessionGate({ children }: { children: ReactNode }) {
   if (failed)
     return (
       <main className="session-state" role="alert">
-        <p>Couldn’t reach GameDeck to check your session.</p>
+        <p>Couldn’t reach the GameDeck server to check your session.</p>
+        {apiOrigin && (
+          <p>
+            Check that your connection can reach {new URL(apiOrigin).hostname}.
+          </p>
+        )}
         <Button onClick={() => window.location.reload()}>Try again</Button>
       </main>
     );
@@ -192,6 +197,7 @@ function authMessage(e: unknown) {
 function Login({ onSuccess }: { onSuccess: (session: Session) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, warn] = useState("");
+  const [blocked, setBlocked] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -199,12 +205,22 @@ function Login({ onSuccess }: { onSuccess: (session: Session) => void }) {
     setBusy(true);
     warn("");
     try {
-      onSuccess(
-        await api<Session>("auth/login", "POST", {
-          username: String(data.get("username")).trim(),
-          password: data.get("password"),
-        }),
-      );
+      const account = await api<Session>("auth/login", "POST", {
+        username: String(data.get("username")).trim(),
+        password: data.get("password"),
+      });
+      if (apiOrigin) {
+        // A browser can accept the login response but reject cross-site cookies.
+        try {
+          await api<Session>("auth/session");
+        } catch (e) {
+          if (!(e instanceof ApiError && e.status === 401)) throw e;
+          setBlocked(true);
+          setBusy(false);
+          return;
+        }
+      }
+      onSuccess(account);
     } catch (e) {
       warn(authMessage(e));
       setBusy(false);
@@ -215,7 +231,7 @@ function Login({ onSuccess }: { onSuccess: (session: Session) => void }) {
       <div className="sign-art">
         <Landscape />
         <div className="brand">
-          <img src="/icon.svg" width="36" alt="" />
+          <img src={import.meta.env.BASE_URL + "icon.svg"} width="36" alt="" />
           GameDeck
         </div>
       </div>
@@ -225,21 +241,35 @@ function Login({ onSuccess }: { onSuccess: (session: Session) => void }) {
             <h1>Welcome back</h1>
             <p>Sign in to your GameDeck dashboard.</p>
           </div>
-          <Username />
-          <Password name="password" label="Password" />
-          {error && <p role="alert">{error}</p>}
-          <Button type="submit" className="action" disabled={busy}>
-            {busy ? (
-              <>
-                <LoaderCircle className="animate-spin" />
-                Signing in…
-              </>
-            ) : (
-              <>
-                Sign in <ArrowRight />
-              </>
-            )}
-          </Button>
+          {blocked ? (
+            <div role="alert">
+              <p>
+                Your browser blocked the login cookie. Sign in directly on the
+                GameDeck server.
+              </p>
+              <a className="text-link" href={apiOrigin} rel="noreferrer">
+                Open GameDeck <ArrowRight size={16} />
+              </a>
+            </div>
+          ) : (
+            <>
+              <Username />
+              <Password name="password" label="Password" />
+              {error && <p role="alert">{error}</p>}
+              <Button type="submit" className="action" disabled={busy}>
+                {busy ? (
+                  <>
+                    <LoaderCircle className="animate-spin" />
+                    Signing in…
+                  </>
+                ) : (
+                  <>
+                    Sign in <ArrowRight />
+                  </>
+                )}
+              </Button>
+            </>
+          )}
         </form>
       </div>
     </main>

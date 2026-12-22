@@ -6,10 +6,11 @@ import json
 import math
 import re
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from html import unescape
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 import feedparser
 import jdatetime
@@ -17,6 +18,7 @@ from bs4 import BeautifulSoup
 from protego import Protego
 
 from .http import HTTP
+from .matching import _key as _title_key
 
 _RSS = {
     "pcgamer": ("PC Gamer", "https://www.pcgamer.com/rss/news/"),
@@ -126,11 +128,17 @@ class _Site:
 
 
 _SITES = {
-    "downloadha": _Site("Downloadha", "https://www.downloadha.com/", ".post-title a, h2 a, h3 a"),
+    "downloadha": _Site(
+        "Downloadha", "https://www.downloadha.com/", "h1.entry-title a, .post-title a, h2 a, h3 a"
+    ),
     "par30games": _Site(
         "Par30Games", "https://par30games.net/pc/", "article.post h2 a, article.slider-post h2 a"
     ),
-    "vgdl": _Site("VGDL", "https://vgdl.ir/", "article h2 a, .entry-title a, .post-title a, h3 a"),
+    "vgdl": _Site(
+        "VGDL",
+        "https://vgdl.ir/",
+        ".post_box__title a, article h2 a, .entry-title a, .post-title a, h3 a",
+    ),
     "p30day": _Site(
         "P30Day",
         "https://www.p30day.ir/game/pc1",
@@ -202,9 +210,9 @@ def _title(text):
 
 
 def _published(node):
-    tag = node.select_one('meta[property="article:modified_time"]') or node.select_one(
-        'meta[property="article:published_time"], time[datetime]'
-    )
+    tag = node.select_one(
+        'meta[property="article:modified_time"], meta[property="og:updated_time"]'
+    ) or node.select_one('meta[property="article:published_time"], time[datetime]')
     if tag:
         value = tag.get("content") or tag.get("datetime")
         if value and re.match(r"^20\d\d-\d\d-\d\d", value):
@@ -226,13 +234,23 @@ def _published(node):
     return None
 
 
-def _posts(source, html):
-    site = _SITES[source]
+def _document(html):
     doc = BeautifulSoup(html, "html.parser")
-    if doc.title and re.search(
-        r"بررسی امنیتی|Just a moment|Access Denied|Forbidden|captcha", doc.title.text, re.IGNORECASE
+    if doc.select_one("#lsrecaptcha-form") or (
+        doc.title
+        and re.search(
+            r"بررسی امنیتی|Just a moment|Access Denied|Forbidden|captcha",
+            doc.title.text,
+            re.IGNORECASE,
+        )
     ):
         raise PermissionError("Publisher access challenge")
+    return doc
+
+
+def _posts(source, html):
+    site = _SITES[source]
+    doc = _document(html)
     seen = set()
     # Prefer the rich article card when a featured link repeats the same story.
     anchors = sorted(doc.select(site.selector), key=lambda a: a.find_parent("article") is None)
@@ -313,8 +331,8 @@ def _par30_variants(post, html):
         yield dict(post, published=date)
 
 
-def listings(http: HTTP, source: str, state: dict):
-    """Check one public index. Follow at most three new/updated article permalinks."""
+def _publisher(http: HTTP, source: str):
+    """Fetch publisher policy before any listing, sitemap or article request."""
     site = _SITES[source]
     response = http.get(
         urljoin(site.index, "/robots.txt"), follow_redirects=False, allow_status={404}
@@ -328,11 +346,196 @@ def listings(http: HTTP, source: str, state: dict):
         raise PermissionError("Publisher requires longer crawl delay")
 
     def get_page(url, **kwargs):
+        if not url.startswith(urljoin(site.index, "/")):
+            raise ValueError("Unexpected publisher host")
         if not rules.can_fetch(url, agent):
             raise PermissionError("Disallowed by publisher")
         if delay:
             time.sleep(delay)
         return http.get(url, follow_redirects=False, **kwargs)
+
+    return get_page, rules
+
+
+# Both sites disallow /?s= and /search/. Filter URLs published in their sitemaps
+# locally and verify the actual article before associating it with a game.
+_MAPS = {"vgdl": "post", "downloadha": "game"}
+
+
+def _index_url(source, rules):
+    url = _SITES[source].index + "sitemap_index.xml"
+    return url if url in rules.sitemaps else None
+
+
+def _map_rows(response, root):
+    xml = response.content
+    if len(xml) > 2_000_000:
+        raise ValueError("Unexpected sitemap")
+    if b"<html" in xml[:500].lower():
+        _document(response.text)  # Distinguish a challenge from an invalid map.
+        raise ValueError("HTML returned for sitemap")
+    if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml or b"\x00" in xml:
+        raise ValueError("Unexpected sitemap")
+    try:
+        tree = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise ValueError("Malformed sitemap") from exc
+    if tree.tag.split("}")[-1] != root:
+        raise ValueError("Unexpected sitemap format")
+    # Only the direct loc element is a page. An image:loc is never an article.
+    rows = [(node.findtext("{*}lastmod") or "", node.findtext("{*}loc") or "") for node in tree]
+    if not any(url for _, url in rows):
+        raise ValueError("Empty sitemap")
+    return sorted(rows, reverse=True)
+
+
+def _article_slug(source, url):
+    prefix = _SITES[source].index + ("game/" if source == "downloadha" else "")
+    if not url.startswith(prefix) or not url.endswith("/") or len(url) > 1024:
+        return None
+    slug = unquote(url[len(prefix) : -1])
+    if not re.fullmatch(r"[\w-]+", slug):
+        return None
+    return re.sub(r"^(?:download-)?pc\d*-|-(?:for-)?pc\d*$", "", slug, flags=re.IGNORECASE)
+
+
+def _article(source, url, html, names, modified=""):
+    doc = _document(html)
+    canonical = doc.select_one('link[rel="canonical"][href]')
+    if canonical and _link(canonical["href"], url) != url:
+        raise ValueError("Unexpected article destination")
+    heading = doc.select_one("h1.entry-title") or doc.find("h1")
+    if not heading:
+        raise ValueError("Missing article title")
+    label = _clean(heading.get_text(" ", strip=True))
+    title = _title(label)
+    if "بازی" not in label or not _PC.search(label) or _title_key(title) not in names:
+        return []
+    post = {
+        "source": source,
+        "external_id": urlsplit(url).path,
+        "title": title,
+        "url": url,
+        "edition": _match(_EDITION, label),
+        "version": _match(_VERSION, label),
+        "published": _published(doc)
+        or (modified[:10] if re.match(r"^20\d\d-\d\d-\d\d", modified) else None),
+    }
+    if source == "vgdl":
+        variants = []
+        for tag in doc.select(".irpl-download-legacy-content strong"):
+            text = _clean(tag.get_text(" ", strip=True))
+            if "بازی" not in text or not _size(text):
+                continue
+            variants.append(
+                dict(
+                    post,
+                    size=_size(text),
+                    release=_match(_GROUP, text.replace(title, "")),
+                    edition=_match(_EDITION, text) or post["edition"],
+                    version=_match(_VERSION, text) or post["version"],
+                )
+            )
+        if variants:
+            return variants
+    else:
+        for tag in doc.select("article li.list-group-item"):
+            text = _clean(tag.get_text(" ", strip=True))
+            if text.startswith("حجم"):
+                # The publisher does not always identify which size belongs to which group.
+                sizes = [_size(m[0]) for m in _SIZE.finditer(text)]
+                post["size"] = " / ".join(sizes) or None
+                break
+    return [dict(post, release=_match(_GROUP, label.replace(title, "")))]
+
+
+def _sitemap_listings(get_page, source, index_url, games, state=None):
+    """Newest map plus one older map per run. Never guess a permalink from a title."""
+    names = {
+        _title_key(t) for game in games for t in (game["title"], *(game.get("aliases") or [])) if t
+    } - {""}
+    base = _SITES[source].index
+    pattern = re.compile(re.escape(base + _MAPS[source]) + r"-sitemap\d*\.xml")
+    maps = [
+        url for _, url in _map_rows(get_page(index_url), "sitemapindex") if pattern.fullmatch(url)
+    ]
+    if not maps:
+        raise ValueError("Missing game sitemap")
+    scheduled = state is not None
+    seen = dict(state.get("checked_articles", {})) if scheduled else {}
+    candidates = dict(state.get("catalog_urls", {})) if scheduled else {}
+    if len(maps) > 1:
+        cursor = state.get("map_cursor", 0) if scheduled else 0
+        maps = [maps[0], maps[1 + cursor % (len(maps) - 1)]]
+        if scheduled:
+            state["map_cursor"] = cursor + 1
+    budget = 3 if scheduled else 2
+    for sitemap in maps:
+        for modified, url in _map_rows(get_page(sitemap), "urlset"):
+            slug = _article_slug(source, url)
+            if not slug or _title_key(slug) not in names:
+                continue
+            if scheduled:
+                # Remember catalog hits from older maps even after this pass has
+                # spent its detail budget. A hint alone is never a listing.
+                candidates.pop(url, None)
+                candidates[url] = modified
+            if not budget or seen.get(url) == modified:
+                continue
+            detail = get_page(url, allow_status={404, 410})
+            budget -= 1
+            if detail.status_code == 200:
+                rows = _article(source, url, detail.text, names, modified)
+                yield from rows
+                if rows and not scheduled:
+                    return
+            seen.pop(url, None)
+            seen[url] = modified
+        if not scheduled and not budget:
+            break
+    if scheduled:
+        state["checked_articles"] = dict(list(seen.items())[-512:])
+        state["catalog_urls"] = dict(list(candidates.items())[-512:])
+
+
+def find_downloads(http: HTTP, source: str, game: dict):
+    """On-demand lookup for one catalog game without consuming the scheduled cursor."""
+    if source not in _MAPS:
+        raise ValueError("Unknown download source")
+    get_page, rules = _publisher(http, source)
+    names = {_title_key(t) for t in (game["title"], *(game.get("aliases") or [])) if t}
+    for url, modified in sorted(
+        game.get("catalog_urls", {}).items(), key=lambda row: row[1], reverse=True
+    ):
+        slug = _article_slug(source, url)
+        if slug and _title_key(slug) in names:
+            detail = get_page(url, allow_status={404, 410})
+            if detail.status_code == 200:
+                rows = _article(source, url, detail.text, names, modified)
+                if rows:
+                    yield from rows
+                    return
+            break
+    index_url = _index_url(source, rules)
+    if index_url:
+        yield from _sitemap_listings(get_page, source, index_url, [game])
+        return
+    for post in _posts(source, get_page(_SITES[source].index).text):
+        url = post["url"]
+        if _article_slug(source, url) and _title_key(post["title"]) in names:
+            detail = get_page(url, allow_status={404, 410})
+            if detail.status_code == 200:
+                yield from _article(source, url, detail.text, names)
+            return
+
+
+def listings(http: HTTP, source: str, state: dict, games=None):
+    """Check one public index. Follow at most three new/updated article permalinks."""
+    site = _SITES[source]
+    get_page, rules = _publisher(http, source)
+    if games and source in _MAPS and (index_url := _index_url(source, rules)):
+        yield from _sitemap_listings(get_page, source, index_url, games, state)
+        return
 
     index = get_page(site.index, headers=_headers(state))
     pending = dict(state.get("pending", {}))
@@ -353,7 +556,7 @@ def listings(http: HTTP, source: str, state: dict):
         if (
             source == "par30games"
             and re.fullmatch(r"https://par30games\.net/\d+/[\w-]+-for-pc/", post["url"])
-            and rules.can_fetch(post["url"], agent)
+            and rules.can_fetch(post["url"], "GameDeck")
         ):
             if not budget:
                 break
