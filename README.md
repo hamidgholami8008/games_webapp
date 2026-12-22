@@ -18,6 +18,7 @@ The host binding is loopback. Remote use requires an HTTPS reverse proxy that ov
 | `RAWG_API_KEY` | Optional [RAWG](https://rawg.io/apidocs) enrichment and Metacritic scores. |
 | `GAMEDECK_PORT` | Optional host port for Compose, default 8000. |
 | `GAMEDECK_ORIGIN` | Exact public HTTPS origin without a path. Enables Secure, host-only cookies. Leave empty for loopback HTTP. |
+| `GAMEDECK_ALT_ORIGIN` | Optional second HTTPS origin for the same account. Requires the primary origin. Each hostname has a separate sign-in cookie. |
 | `GAMEDECK_IMAGE` | Docker image tag. The VPS updater manages this in the deployment directory. |
 | `GAMEDECK_DB` | Native Python runs can override the default `data/gamedeck.db` path. |
 
@@ -41,7 +42,9 @@ The executable links to [deploy/update.sh](deploy/update.sh) in the private `~/g
 
 During the short switch it stops only GameDeck, makes an integrity-checked SQLite snapshot at `/srv/data/pre-update.db` in the named volume, upgrades the application and checks HTTPS, login redirects and anonymous API denial. A failed switch triggers restoration of the previous image, Compose file and database. Keep independent backups because this snapshot shares the production volume. Check status with `cd ~/gamedeck && docker compose ps`. Use a persistent terminal session for long builds.
 
-The existing Nginx server forwards this site to loopback port 4182. Certbot uses webroot validation and its existing systemd timer and Nginx reload hook. [deploy/setup-https.sh](deploy/setup-https.sh) is specific to the original host and was used once. Normal updates do not need sudo, certificate changes or Nginx reloads.
+The primary address is [game-deck.duckdns.org](https://game-deck.duckdns.org). The original address, [gamedeck.duckdns.org](https://gamedeck.duckdns.org), remains available with the same account and database. Each Nginx site forwards its own fixed Host to loopback port 4182. Certbot uses webroot validation and the existing systemd timer and Nginx reload hook. [deploy/setup-https.sh](deploy/setup-https.sh) sets up one of these hostnames once and refuses to overwrite an existing site. Normal updates do not need sudo, certificate changes or Nginx reloads.
+
+The updater checks each configured site through local Nginx, including the TLS certificate and the login guard. To test the network path from another device, open [the health endpoint](https://game-deck.duckdns.org/healthz) there. A working connection returns `{"ok":true}` without signing in.
 
 ## Using the dashboard
 

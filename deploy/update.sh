@@ -4,7 +4,6 @@ set -Eeuo pipefail
 umask 077
 root="$HOME/gamedeck"
 repo="$root/repo"
-domain=gamedeck.duckdns.org
 volume=gamedeck_gamedeck-data
 cd "$root"
 exec 9>.update.lock
@@ -28,12 +27,25 @@ previous=$(docker inspect --format '{{.Config.Image}}' "$container")
 [[ $(docker image inspect -f '{{.Id}}' "$previous") == "$(docker inspect -f '{{.Image}}' "$container")" ]]
 docker volume inspect "$volume" >/dev/null
 check_site() {
-    local status
-    for route in /healthz:200 /login:200 /api/status:401 /settings:303; do
-        status=$(curl --silent --show-error --max-time 10 --resolve "$domain:443:127.0.0.1" \
-            -o /dev/null -w '%{http_code}' "https://$domain${route%:*}") || return 1
-        [[ "$status" == "${route#*:}" ]] || { echo "Unexpected status $status for $route"; return 1; }
-    done
+    local origins origin domain route status
+    origins=$(compose exec -T gamedeck python -c \
+        'import os; print(os.environ["GAMEDECK_ORIGIN"]); print(os.getenv("GAMEDECK_ALT_ORIGIN", ""))') || return 1
+    [[ -n "$origins" ]] || return 1
+    while IFS= read -r origin; do
+        origin=${origin%/}
+        [[ "$origin" =~ ^https://[a-zA-Z0-9.-]+$ ]] || return 1
+        domain=${origin#https://}
+        local -a probe=(curl --silent --show-error --max-time 10 --noproxy '*' \
+            --resolve "$domain:443:127.0.0.1" -o /dev/null -w '%{http_code}')
+        for route in /healthz:200 /login:200 /api/status:401 /settings:303; do
+            status=$("${probe[@]}" "$origin${route%:*}") || return 1
+            [[ "$status" == "${route#*:}" ]] || { echo "Unexpected status $status for $domain $route"; return 1; }
+        done
+        # A valid origin should reach the login guard without triggering a sync.
+        status=$("${probe[@]}" -X POST -H "Origin: $origin" -H 'X-GameDeck: 1' "$origin/api/refresh") || return 1
+        [[ "$status" == 401 ]] || { echo "Unexpected origin check status $status for $domain"; return 1; }
+        echo "Verified local Nginx, TLS and authentication guards for $origin."
+    done <<< "$origins"
 }
 if [[ "$previous" == "$next" ]]; then
     check_site
@@ -126,4 +138,4 @@ trap - ERR HUP INT TERM EXIT
 stale=$(cat .previous-image 2>/dev/null || true)
 echo "$previous" > .previous-image
 if [[ "$stale" != "$next" ]]; then remove_release "$stale"; fi
-echo "GameDeck is healthy at https://$domain ($revision)."
+echo "GameDeck is healthy on the VPS ($revision)."

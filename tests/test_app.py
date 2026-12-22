@@ -32,6 +32,7 @@ def isolated_app(tmp_path, monkeypatch):
     for key in ("IGDB_CLIENT_ID", "IGDB_CLIENT_SECRET", "RAWG_API_KEY"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("GAMEDECK_ORIGIN", ORIGIN)
+    monkeypatch.delenv("GAMEDECK_ALT_ORIGIN", raising=False)
     monkeypatch.setenv("GAMEDECK_USERNAME", CREDENTIALS["username"])
     monkeypatch.setenv("GAMEDECK_PASSWORD", CREDENTIALS["password"])
     frontend = tmp_path / "dist"

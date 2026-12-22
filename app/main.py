@@ -20,7 +20,7 @@ from .models import Correction, Game, Preferences, Record, Source
 @asynccontextmanager
 async def lifespan(app):
     migrate()
-    app.state.origin = auth.initialize()
+    app.state.origins = auth.initialize()
     sync.initialize()
     jobs = sync.Scheduler()
     app.state.jobs = jobs
@@ -53,12 +53,17 @@ def health():
 async def authorize(request):
     path = request.scope["path"]
     method = request.method
-    expected = app.state.origin or f"{request.url.scheme}://{request.headers.get('host')}"
-    if method not in ("GET", "HEAD", "OPTIONS") and (
-        request.headers.get("origin", expected) != expected
-        or request.headers.get("x-gamedeck") != "1"
-    ):
-        return JSONResponse({"detail": "Same-origin requests only"}, status_code=403)
+    if method not in ("GET", "HEAD", "OPTIONS"):
+        # Each HTTPS virtual host forwards its own fixed Host, including any nonstandard port.
+        origins = app.state.origins
+        scheme = "https" if origins else request.url.scheme
+        expected = f"{scheme}://{request.headers.get('host')}"
+        if (
+            (origins and expected not in origins)
+            or request.headers.get("origin", expected) != expected
+            or request.headers.get("x-gamedeck") != "1"
+        ):
+            return JSONResponse({"detail": "Same-origin requests only"}, status_code=403)
     if (method == "POST" and path == "/api/auth/login") or (
         method in ("GET", "HEAD")
         and (path in ("/login", "/icon.svg", "/healthz") or path.startswith("/assets/"))

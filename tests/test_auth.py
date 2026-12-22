@@ -95,6 +95,66 @@ def test_invalid_login_origin_and_validation_are_safe(browser):
     assert browser.get(SESSION).json() == {"username": "pilot"}
 
 
+def test_two_https_origins_keep_logins_separate_and_reject_cross_site_writes(tmp_path, monkeypatch):
+    alternate = "https://second.example:8443"
+    with isolated_app(tmp_path, monkeypatch) as app:
+        monkeypatch.setenv("GAMEDECK_ALT_ORIGIN", alternate + "/")
+        with TestClient(app, base_url=ORIGIN) as browser:
+            for site, other in ((ORIGIN, alternate), (alternate, ORIGIN)):
+                assert browser.get(site + SESSION).status_code == 401
+                own = {**WRITE, "Origin": site}
+                other_site = {**WRITE, "Origin": other}
+                denied = browser.post(site + LOGIN, headers=other_site, json=CREDENTIALS)
+                assert denied.status_code == 403
+                signed_in = browser.post(site + LOGIN, headers=own, json=CREDENTIALS)
+                assert signed_in.status_code == 200
+                cookie = signed_in.headers["set-cookie"].lower()
+                assert (
+                    "__host-gamedeck=" in cookie and "secure" in cookie and "domain=" not in cookie
+                )
+                assert browser.post(site + LOGOUT, headers=other_site).status_code == 403
+                assert browser.get(site + SESSION).status_code == 200
+            for site in ("https://second.example", "https://unknown.example"):
+                headers = {**WRITE, "Origin": site}
+                assert (
+                    browser.post(site + LOGIN, headers=headers, json=CREDENTIALS).status_code == 403
+                )
+                assert (
+                    browser.post(site + LOGIN, headers=WRITE, json=CREDENTIALS).status_code == 403
+                )
+
+
+@pytest.mark.parametrize(
+    "primary, alternate",
+    [
+        ("", ORIGIN),
+        ("/", ""),
+        ("http://testserver", ""),
+        (ORIGIN, "http://alternate.example"),
+        (ORIGIN, "https://*.example"),
+        (ORIGIN, "https://alternate.example/path"),
+        (ORIGIN, "https://user@alternate.example"),
+        (ORIGIN, "https://alternate.example:65536"),
+    ],
+)
+def test_invalid_origins_fail_at_startup(monkeypatch, primary, alternate):
+    monkeypatch.setenv("GAMEDECK_ORIGIN", primary)
+    monkeypatch.setenv("GAMEDECK_ALT_ORIGIN", alternate)
+    with pytest.raises(RuntimeError, match="GAMEDECK_"):
+        auth.initialize()
+
+
+def test_local_login_without_https_origins(tmp_path, monkeypatch):
+    site = "http://localhost:8000"
+    with isolated_app(tmp_path, monkeypatch) as app:
+        monkeypatch.delenv("GAMEDECK_ORIGIN")
+        with TestClient(app, base_url=site) as browser:
+            signed_in = browser.post(LOGIN, headers={**WRITE, "Origin": site}, json=CREDENTIALS)
+            assert signed_in.status_code == 200
+            assert "gamedeck_local=" in signed_in.headers["set-cookie"]
+            assert browser.get(SESSION).status_code == 200
+
+
 def test_session_cookie_is_persistent_and_only_digests_are_stored(browser):
     response = browser.post(LOGIN, headers={**WRITE, "Origin": ORIGIN}, json=CREDENTIALS)
     assert response.status_code == 200

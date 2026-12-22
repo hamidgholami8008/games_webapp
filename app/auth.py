@@ -51,17 +51,31 @@ def install_account(username: str, password: str, *, reset=False):
         db.merge(Account(id=1, username=name, password_hash=encoded))
 
 
-def initialize():
-    origin = os.getenv("GAMEDECK_ORIGIN", "").rstrip("/")
-    if origin:
+def _origin(name: str) -> str:
+    origin = os.getenv(name, "")
+    if not origin:
+        return ""
+    origin = origin.removesuffix("/")
+    try:
         url = urlsplit(origin)
-        if (
-            url.scheme != "https"
-            or not url.netloc
-            or origin != "https://" + url.netloc
-            or url.username
-        ):
-            raise RuntimeError("GAMEDECK_ORIGIN must be an HTTPS origin without a path")
+        host, port = url.hostname or "", url.port
+    except ValueError:
+        raise RuntimeError(f"{name} must be a valid HTTPS origin") from None
+    if ":" in host:
+        host = f"[{host}]"
+    elif not re.fullmatch(r"[a-z0-9.-]+", host):
+        raise RuntimeError(f"{name} must specify a single hostname")
+    expected = f"https://{host}" + (f":{port}" if port else "")
+    if origin != expected:
+        raise RuntimeError(f"{name} must be an HTTPS origin without a path")
+    return origin
+
+
+def initialize():
+    primary = _origin("GAMEDECK_ORIGIN")
+    alternate = _origin("GAMEDECK_ALT_ORIGIN")
+    if alternate and not primary:
+        raise RuntimeError("GAMEDECK_ALT_ORIGIN requires GAMEDECK_ORIGIN")
     _failures.clear()
     with Session() as db:
         exists = db.get(Account, 1) is not None
@@ -70,11 +84,11 @@ def initialize():
         if not password:
             raise RuntimeError("Initialize the GameDeck account first with python -m app.auth")
         install_account(os.getenv("GAMEDECK_USERNAME") or "admin", password)
-    return origin
+    return frozenset(origin for origin in (primary, alternate) if origin)
 
 
 def _cookie(request):
-    return "__Host-gamedeck" if request.app.state.origin else "gamedeck_local"
+    return "__Host-gamedeck" if request.app.state.origins else "gamedeck_local"
 
 
 def _digest(token):
@@ -106,7 +120,7 @@ def _issue(db, request, response):
         token,
         max_age=LIFETIME,
         httponly=True,
-        secure=bool(request.app.state.origin),
+        secure=bool(request.app.state.origins),
         samesite="lax",
         path="/",
     )
@@ -117,7 +131,7 @@ def _password_check(request: Request):
     # The HTTPS virtual host overwrites X-Real-IP. Never trust a client-supplied
     # forwarded address when running locally without that proxy.
     client = request.client.host if request.client else "local"
-    if request.app.state.origin:
+    if request.app.state.origins:
         client = request.headers.get("x-real-ip", client)
     limited = HTTPException(
         429, "Too many attempts. Try again shortly.", headers={"Retry-After": "60"}
@@ -210,7 +224,7 @@ def logout(request: Request, response: Response):
     with writer, Session.begin() as db:
         db.execute(delete(LoginSession).where(LoginSession.digest == request.state.session_digest))
     response.delete_cookie(
-        _cookie(request), secure=bool(request.app.state.origin), httponly=True, samesite="lax"
+        _cookie(request), secure=bool(request.app.state.origins), httponly=True, samesite="lax"
     )
     return {"ok": True}
 
