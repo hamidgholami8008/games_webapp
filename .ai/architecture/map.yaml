@@ -1,5 +1,5 @@
 domains:
   dashboard:
     keywords: [catalog, feeds, watchlist, matching, scheduler, FTS5, authentication, deployment]
-    paths: [app, migrations, frontend/src, frontend/vite.config.ts, compose.yaml, deploy, .github/workflows/pages.yml]
+    paths: [app, migrations, frontend/src, frontend/vite.config.ts, compose.yaml, deploy, worker, .github/workflows/pages.yml]
     doc: domains/dashboard.md

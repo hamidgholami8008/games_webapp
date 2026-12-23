@@ -28,3 +28,10 @@ checked: 2026-12-22 working-tree
 sources: app/sync.py (Scheduler.download_links, _download), app/feeds.py (find_downloads), frontend/src/detail.tsx (Availability), tests/test_downloads.py
 
 POST starts a bounded search. GET reads per-source progress. Workers share the scheduler pool and source locks, with transient cooldowns. Only verified listings persist via the ordinary matching path. Manual searches leave the scheduled cursor untouched.
+
+## Cloudflare API proxy
+status: verified
+checked: 2026-12-23 working-tree
+sources: worker/src/index.mjs (handle), worker/wrangler.jsonc, worker/test/proxy.test.mjs, worker/verify.mjs
+
+The independently deployed Worker accepts only Pages API calls and public health checks. It forwards the exact Pages Origin and the host-only Pages session to the fixed primary HTTPS host. FastAPI keeps sole ownership of login and session state. The Worker handles preflight locally, disables caching and never follows upstream redirects. A Worker hostname change requires a fresh login.
